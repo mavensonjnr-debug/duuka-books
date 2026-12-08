@@ -640,6 +640,7 @@ nav button[aria-current="page"] { color: var(--accent); border-top-color: var(--
     var status = paid ? "Premium is on until " + dayText(licensedTo) + "." : left ? "Free trial: " + left + (left === 1 ? " day" : " days") + " left." : "You are on the free plan.";
     return '<div class="panel" id="premium"><h2>Premium</h2><div class="t">' + status + '</div>' +
       '<div class="sub">UGX ' + PRICE.toLocaleString("en-US") + ' a month gives you debts, profit, the 7 day chart, the reorder list and the WhatsApp summary. Selling, stock, expenses and backup stay free.</div>' +
+      '<div class="t">Pay by mobile money to 0701629184 (registered as Bayigga Prossy), then ask for your code.</div>' +
       '<div class="sub">Your shop ID: <strong>' + esc(shopId) + '</strong></div>' +
       '<button data-act="askcode">Ask for a code on WhatsApp</button>' +
       '<label for="codeBox">Paste your code<input id="codeBox" autocomplete="off" autocapitalize="off" spellcheck="false"></label>' +
