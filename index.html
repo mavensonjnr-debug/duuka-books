@@ -292,7 +292,9 @@ nav button[aria-current="page"] { color: var(--accent); border-top-color: var(--
     var f = document.querySelector("#sheet input, #sheet select, #sheet .choice");
     if (f) f.focus();
   }
-  function openSheet(mode) { sheetMode = mode; document.getElementById("sheet").hidden = false; renderSheet(); }
+  function openSheet(mode) {
+    if (!isPremium() && (mode === "owed" || mode === "owe")) { closeSheet(); view = "debts"; render(); return; }
+    sheetMode = mode; document.getElementById("sheet").hidden = false; renderSheet(); }
   function closeSheet() { sheetMode = ""; document.getElementById("sheet").hidden = true; }
   function openGuide(i) { guideStep = i; document.getElementById("guide").hidden = false; renderGuide(); }
   function closeGuide() {
@@ -440,7 +442,7 @@ nav button[aria-current="page"] { color: var(--accent); border-top-color: var(--
     var d = today(), items = [];
     if (d.count) items.push(["", "Today: " + fmt(d.total) + " from " + d.count + (d.count === 1 ? " sale" : " sales")]);
     else items.push(["", "No sales yet today. Tap Sell to record your first one."]);
-    if (d.total || d.spent) items.push([d.profit < 0 ? "bad" : "", "Profit so far " + fmt(d.profit)]);
+    if (isPremium() && (d.total || d.spent)) items.push([d.profit < 0 ? "bad" : "", "Profit so far " + fmt(d.profit)]);
     var owed = owedTotal(); if (owed > 0) items.push(["warn", "Customers owe you " + fmt(owed)]);
     var owe = oweTotal(); if (owe > 0) items.push(["warn", "You owe suppliers " + fmt(owe)]);
     lowItems().slice(0, 4).forEach(function (i) {
@@ -546,7 +548,7 @@ nav button[aria-current="page"] { color: var(--accent); border-top-color: var(--
   function backup() {
     var d = new Date(), p = function (n) { return (n < 10 ? "0" : "") + n; };
     var name = "duuka-backup-" + d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + ".txt";
-    var text = JSON.stringify({ app: "duuka-books", version: 1, data: S });
+    var text = JSON.stringify({ app: "duuka-books", version: 1, data: S, shop: { id: shopId, trial: trialStart, code: store("duuka-code") || "" } });
     var failed = function () { toast("Backup was not saved. Try again."); };
     function plainSave() {
       if (downloads) { downloads.save({ filename: name, data: text }).then(function () { backedUp("Backup saved"); }, failed); return; }
@@ -587,7 +589,64 @@ nav button[aria-current="page"] { color: var(--accent); border-top-color: var(--
         return r;
       });
     });
-    return norm(out);
+    var done = norm(out);
+    done.shop = o.shop;
+    return done;
+  }
+
+  /* Premium: 20 day trial, then a signed code for each shop. */
+  var PRICE = 10000, TRIAL_DAYS = 20;
+  var PUB = {"kty":"EC","crv":"P-256","x":"1IEE5_v24Ta9tBmiVuHZFnTb8MaIfLA_WnHRna0mo1w","y":"h5AXt2WREMzIc724KieKlRb9bmmYzGoH4MWHj8oNkwc"};
+  var licensedTo = 0;
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) {} return null; }
+  function dayNow() { var d = new Date(); return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5); }
+  function dayText(n) { return new Date(n * 864e5).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }); }
+  var shopId = store("duuka-shop-id");
+  if (!shopId) {
+    shopId = "";
+    for (var si = 0; si < 6; si++) shopId += "ABCDEFGHJKMNPQRSTUVWXYZ23456789".charAt(Math.floor(Math.random() * 31));
+    store("duuka-shop-id", shopId);
+  }
+  var trialStart = +store("duuka-trial-start") || 0;
+  if (!trialStart) { trialStart = dayNow(); store("duuka-trial-start", String(trialStart)); }
+  function trialLeft() { return Math.max(0, trialStart + TRIAL_DAYS - dayNow()); }
+  function isPremium() { return trialLeft() > 0 || (licensedTo > 0 && dayNow() <= licensedTo); }
+
+  /* Resolves to the last paid day, or 0 if the code is not for this shop. */
+  function checkCode(text) {
+    var m = String(text || "").replace(/\s+/g, "").match(/DB\.(\d{5})\.([A-Za-z0-9_-]{86})/);
+    if (!m || !window.crypto || !crypto.subtle) return Promise.resolve(0);
+    var bin = atob(m[2].replace(/-/g, "+").replace(/_/g, "/") + "=="), sig = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) sig[i] = bin.charCodeAt(i);
+    var alg = { name: "ECDSA", namedCurve: "P-256" };
+    return crypto.subtle.importKey("jwk", PUB, alg, false, ["verify"]).then(function (key) {
+      return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, sig, new TextEncoder().encode("duuka|" + shopId + "|" + m[1]));
+    }).then(function (ok) { return ok ? +m[1] : 0; }, function () { return 0; });
+  }
+  function loadLicence() {
+    checkCode(store("duuka-code")).then(function (d) { licensedTo = d; if (d) render(); });
+  }
+  function activate() {
+    var text = val("codeBox");
+    checkCode(text).then(function (d) {
+      if (!d) { toast("That code is not right for shop " + shopId + "."); return; }
+      if (d < dayNow()) { toast("That code ended on " + dayText(d) + "."); return; }
+      if (d < licensedTo) { toast("You already have a longer code."); return; }
+      licensedTo = d; store("duuka-code", text); render(); toast("Premium is on until " + dayText(d), "ok");
+    });
+  }
+  function premiumPanel() {
+    var paid = licensedTo > 0 && dayNow() <= licensedTo, left = trialLeft();
+    var status = paid ? "Premium is on until " + dayText(licensedTo) + "." : left ? "Free trial: " + left + (left === 1 ? " day" : " days") + " left." : "You are on the free plan.";
+    return '<div class="panel" id="premium"><h2>Premium</h2><div class="t">' + status + '</div>' +
+      '<div class="sub">UGX ' + PRICE.toLocaleString("en-US") + ' a month gives you debts, profit, the 7 day chart, the reorder list and the WhatsApp summary. Selling, stock, expenses and backup stay free.</div>' +
+      '<div class="sub">Your shop ID: <strong>' + esc(shopId) + '</strong></div>' +
+      '<button data-act="askcode">Ask for a code on WhatsApp</button>' +
+      '<label for="codeBox">Paste your code<input id="codeBox" autocomplete="off" autocapitalize="off" spellcheck="false"></label>' +
+      '<button class="ghost" data-act="activate">Turn on premium</button></div>';
+  }
+  function locked(title) {
+    return '<div class="panel"><h2>' + title + '</h2><div class="sub">This is part of Premium. Your records are safe.</div><button data-act="gopremium">See Premium</button></div>';
   }
 
   function vToday() {
@@ -604,8 +663,8 @@ nav button[aria-current="page"] { color: var(--accent); border-top-color: var(--
     var h = exampleNote();
     h += greeting();
     h += '<div class="tiles">' +
-      '<div class="tile main"><div class="k">Sales today</div><div class="v num cu" data-key="sales" data-val="' + d.total + '">' + fmt(d.total) + '</div>' + trendLine(d) + sparkline() + '</div>' +
-      '<div class="tile"><div class="k">Profit</div><div class="v num cu' + (d.profit < 0 ? " neg" : "") + '" data-key="profit" data-val="' + d.profit + '">' + fmt(d.profit) + '</div></div>' +
+      '<div class="tile main"><div class="k">Sales today</div><div class="v num cu" data-key="sales" data-val="' + d.total + '">' + fmt(d.total) + '</div>' + (isPremium() ? trendLine(d) + sparkline() : "") + '</div>' +
+      (isPremium() ? '<div class="tile"><div class="k">Profit</div><div class="v num cu' + (d.profit < 0 ? " neg" : "") + '" data-key="profit" data-val="' + d.profit + '">' + fmt(d.profit) + '</div></div>' : '<div class="tile"><div class="k">Profit</div><div class="v">Premium</div></div>') +
       '<div class="tile"><div class="k">Money received</div><div class="v num cu" data-key="received" data-val="' + d.received + '">' + fmt(d.received) + '</div></div>' +
       '<div class="tile"><div class="k">Expenses</div><div class="v num">' + fmt(d.spent) + '</div></div>' +
       '<div class="tile"><div class="k">Owed to you</div><div class="v num">' + fmt(owedTotal()) + '</div></div>' +
@@ -617,8 +676,9 @@ nav button[aria-current="page"] { color: var(--accent); border-top-color: var(--
     h += feed.length ? feed.map(function (f) {
       return '<div class="row"><div><div class="t">' + esc(f.title) + '</div><div class="sub">' + dayOf(f.t) + ' ' + timeOf(f.t) + ' · ' + esc(f.meta) + '</div></div><div class="amt ' + (f.kind === "in" ? "in" : f.kind === "out" ? "out" : "") + '">' + (f.kind === "out" ? "-" : "") + num(f.amt) + (f.kind === "owed" ? '<div class="sub">on credit</div>' : "") + '</div></div>';
     }).join("") : '<div class="empty">No activity yet. Record your first sale in the Sell tab.</div>';
-    h += '</div><button data-act="copy">Copy today\'s summary for WhatsApp</button>';
-    h += copyBox();
+    h += '</div>';
+    if (isPremium()) h += '<button data-act="copy">Copy today\'s summary for WhatsApp</button>' + copyBox();
+    h += premiumPanel();
     h += backupPanel();
     h += '<div class="panel"><h2>Tell us what you think</h2><div class="sub">WhatsApp opens with a short message. Choose the person who sent you this app, write your comments and send. Your shop records are not included.</div><button data-act="feedback">Send feedback</button></div>';
     return h;
@@ -650,7 +710,8 @@ nav button[aria-current="page"] { color: var(--accent); border-top-color: var(--
       '<label for="aiSell">Selling price per unit (UGX)<input id="aiSell" type="number" inputmode="numeric" min="0" required></label></div>' +
       '<button type="submit">Add item</button></form></details>';
     var low = lowItems();
-    if (low.length) {
+    if (low.length && !isPremium()) h += locked("Reorder list");
+    if (low.length && isPremium()) {
       var cost = 0;
       h += '<div class="panel"><h2>Reorder list</h2>' + low.map(function (i) {
         var q = suggest(i); cost += q * i.buy;
@@ -669,6 +730,7 @@ nav button[aria-current="page"] { color: var(--accent); border-top-color: var(--
   }
 
   function vDebts() {
+    if (!isPremium()) return exampleNote() + locked("Debts");
     var b = balances();
     var h = exampleNote();
     h += '<div class="tiles"><div class="tile"><div class="k">Owed to you</div><div class="v num">' + fmt(owedTotal()) + '</div></div><div class="tile"><div class="k">You owe</div><div class="v num">' + fmt(oweTotal()) + '</div></div></div>';
@@ -727,13 +789,29 @@ nav button[aria-current="page"] { color: var(--accent); border-top-color: var(--
     var act = e.target.closest("[data-act]");
     if (!act) return;
     var a = act.getAttribute("data-act");
-    if (a === "feedback") {
+    if (a === "activate") {
+      activate();
+    } else if (a === "gopremium") {
+      view = "today"; render(); document.getElementById("premium").scrollIntoView();
+    } else if (a === "askcode") {
+      var ask = "Hello, I want Duuka Books Premium (UGX 10,000 a month). My shop ID is " + shopId + ".";
+      window.open("https://wa.me/?text=" + encodeURIComponent(ask), "_blank", "noopener");
+    } else if (a === "feedback") {
       var note = "Duuka Books feedback\n\nWhat I like: \nWhat is confusing: \nWhat is missing: ";
       window.open("https://wa.me/?text=" + encodeURIComponent(note), "_blank", "noopener");
     } else if (a === "backup") {
       backup();
     } else if (a === "restoreyes") {
-      if (pending) { S = pending; pending = null; commit("Records restored"); }
+      if (pending) {
+        var shop = pending.shop; delete pending.shop;
+        if (shop && /^[A-Z0-9]{6}$/.test(shop.id)) {
+          shopId = shop.id; store("duuka-shop-id", shopId);
+          if (+shop.trial > 0) { trialStart = Math.min(trialStart, +shop.trial); store("duuka-trial-start", String(trialStart)); }
+          if (shop.code) store("duuka-code", String(shop.code));
+          licensedTo = 0;
+        }
+        S = pending; pending = null; commit("Records restored"); loadLicence();
+      }
     } else if (a === "restoreno") {
       pending = null; render();
     } else if (a === "clear") {
@@ -873,6 +951,7 @@ nav button[aria-current="page"] { color: var(--accent); border-top-color: var(--
     }
   });
   render();
+  loadLicence();
   var seen = false;
   try { seen = !!localStorage.getItem(GKEY); } catch (e) {}
   if (!seen) openGuide(0);
